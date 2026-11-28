@@ -30,6 +30,18 @@ jstest /dev/input/js0
 
 ## Запуск
 
+В Android Studio откройте корень проекта как Gradle-проект и дождитесь успешного **Gradle Sync**. Это **Desktop JVM**, а не Android application: кнопка Android **Assemble/Run** без выбранной конфигурации не запустит приложение.
+
+В репозитории предусмотрены общие IDE-конфигурации:
+
+- **RTX12 - Transmitter** — запуск `:apps:transmitter:run`;
+- **RTX12 - Receiver** — запуск `:apps:receiver:run`.
+
+После `git pull` синхронизируйте Gradle и выберите нужную конфигурацию в верхнем выпадающем меню запуска Android Studio. **Gradle JVM = JDK 21** подходит; Kotlin JVM bytecode target проекта — 17.
+
+Если Android Studio не показывает конфигурации, запустите Gradle-задачу через окно **Gradle** или терминал:
+
+
 ```bash
 git clone https://github.com/AndreyGomon/RTX12.git
 cd RTX12
