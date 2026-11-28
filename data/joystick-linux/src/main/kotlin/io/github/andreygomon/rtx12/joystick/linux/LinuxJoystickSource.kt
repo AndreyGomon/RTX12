@@ -4,16 +4,17 @@ import io.github.andreygomon.rtx12.joystick.JoystickSource
 import io.github.andreygomon.rtx12.model.JoystickState
 import io.github.andreygomon.rtx12.model.JoystickStatus
 import java.io.DataInputStream
-import java.io.EOFException
 import java.io.FileInputStream
-import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -21,10 +22,14 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
- * Reads /dev/input/js* as a stream of eight-byte binary events on Dispatchers.IO.
+ * Linux joystick reader with automatic reconnect.
  *
- * Only the latest connection generation may publish state. Closing the input
- * stream is used to release the blocking read on disconnect.
+ * - Auto mode matches USB VID/PID 1209:4f54, even when jsN changes.
+ * - While absent, searches periodically until the kernel finishes USB enumeration.
+ * - While connected, checks the specific sysfs/dev instance for detachment/replacement.
+ * - Explicit disconnect() cancels monitoring until connect() is requested again.
+ *
+ * Connected only means an open device stream, not that new values arrive regularly.
  */
 class LinuxJoystickSource : JoystickSource {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -35,144 +40,216 @@ class LinuxJoystickSource : JoystickSource {
     override val state: StateFlow<JoystickState> = mutableState.asStateFlow()
 
     private var generation = 0L
-    private var reader: Job? = null
+    private var connectionJob: Job? = null
     private var activeStream: FileInputStream? = null
     private var closed = false
 
     override fun connect(devicePath: String?) {
-        val requestedPath = devicePath?.trim()?.takeIf { it.isNotEmpty() }
+        val requestedPath = devicePath?.trim()?.takeIf(String::isNotEmpty)
 
-        val id = synchronized(lock) {
+        val (id, previousStream) = synchronized(lock) {
             if (closed) return
             generation += 1
-            reader?.cancel()
-            runCatching { activeStream?.close() }
+            connectionJob?.cancel()
+            connectionJob = null
+
+            val oldStream = activeStream
             activeStream = null
-            reader = null
             mutableState.value = JoystickState(
                 status = JoystickStatus.Connecting,
                 devicePath = requestedPath.orEmpty(),
             )
-            generation
+            generation to oldStream
         }
+        runCatching { previousStream?.close() }
 
-        val newReader = scope.launch { readEvents(requestedPath, id) }
-
+        // Starting lazily avoids a race between assigning the job and its completion.
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            reconnectLoop(requestedPath, id)
+        }
         synchronized(lock) {
-            if (!closed && id == generation) {
-                reader = newReader
+            if (!closed && generation == id) {
+                connectionJob = job
+                job.start()
             } else {
-                newReader.cancel()
+                job.cancel()
             }
         }
     }
 
     override fun disconnect() {
-        synchronized(lock) {
-            generation += 1
-            reader?.cancel()
-            runCatching { activeStream?.close() }
-            activeStream = null
-            reader = null
-            mutableState.value = JoystickState(devicePath = mutableState.value.devicePath)
-        }
+        stop(markClosed = false)
     }
 
     override fun close() {
-        synchronized(lock) {
-            if (closed) return
-            closed = true
-        }
-        disconnect()
+        stop(markClosed = true)
         scope.cancel()
     }
 
-    private suspend fun readEvents(requestedPath: String?, id: Long) {
-        var devicePath = requestedPath.orEmpty()
+    private fun stop(markClosed: Boolean) {
+        val stream = synchronized(lock) {
+            if (closed) return
+            if (markClosed) closed = true
 
-        try {
-            devicePath = requestedPath ?: deviceFinder.findTx12()
-                ?: throw IOException(
-                    "RadioMaster TX12 (1209:4f54) не найден. Проверь USB Joystick Mode.",
-                )
+            generation += 1
+            connectionJob?.cancel()
+            connectionJob = null
+            val oldStream = activeStream
+            activeStream = null
+            mutableState.value = JoystickState()
+            oldStream
+        }
+        runCatching { stream?.close() }
+    }
 
-            // Device detection may take time: do not open a stale connection.
-            val current = synchronized(lock) {
-                if (!closed && generation == id) {
-                    mutableState.value = mutableState.value.copy(devicePath = devicePath)
-                    true
-                } else {
-                    false
+    private suspend fun reconnectLoop(requestedPath: String?, id: Long) {
+        while (currentCoroutineContext().isActive && isCurrent(id)) {
+            val device = if (requestedPath == null) {
+                deviceFinder.findTx12Device()
+            } else {
+                deviceFinder.findManualDevice(requestedPath)
+            }
+
+            if (device == null) {
+                // A missing device is normal; do not report a permanent error.
+                updateIfCurrent(id) {
+                    JoystickState(
+                        status = JoystickStatus.Disconnected,
+                        devicePath = requestedPath.orEmpty(),
+                    )
                 }
-            }
-            if (!current) return
-
-            val stream = FileInputStream(devicePath)
-            val accepted = synchronized(lock) {
-                if (!closed && generation == id) {
-                    activeStream = stream
-                    mutableState.value = mutableState.value.copy(status = JoystickStatus.Connected)
-                    true
-                } else {
-                    false
-                }
+                delay(RECONNECT_DELAY_MS)
+                continue
             }
 
-            if (!accepted) {
-                stream.close()
-                return
+            updateIfCurrent(id) {
+                JoystickState(status = JoystickStatus.Connecting, devicePath = device.path)
             }
 
-            DataInputStream(stream).use { input ->
-                val bytes = ByteArray(LinuxJoystickEventDecoder.EVENT_SIZE)
-
-                while (currentCoroutineContext().isActive) {
-                    input.readFully(bytes)
-                    val event = LinuxJoystickEventDecoder.decode(bytes) ?: continue
-
-                    synchronized(lock) {
-                        if (!closed && generation == id) {
-                            mutableState.value = mutableState.value.withEvent(event)
-                        }
+            try {
+                readDevice(device, id)
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: Exception) {
+                // A closed descriptor is expected if the USB device disappeared.
+                val stillPresent = deviceFinder.isCurrent(device)
+                updateIfCurrent(id) {
+                    if (stillPresent) {
+                        JoystickState(
+                            status = JoystickStatus.Error,
+                            devicePath = device.path,
+                            errorMessage = exception.message ?: exception.javaClass.simpleName,
+                        )
+                    } else {
+                        JoystickState(
+                            status = JoystickStatus.Disconnected,
+                            devicePath = device.path,
+                        )
                     }
                 }
             }
-        } catch (_: CancellationException) {
-            // Expected when switching devices or closing the application.
-        } catch (_: EOFException) {
-            updateIfCurrent(id) {
-                JoystickState(status = JoystickStatus.Disconnected, devicePath = devicePath)
-            }
-        } catch (exception: Exception) {
-            updateIfCurrent(id) {
-                JoystickState(
-                    status = JoystickStatus.Error,
-                    devicePath = devicePath,
-                    errorMessage = exception.message ?: exception.javaClass.simpleName,
+
+            // No busy-loop on EOF or failed open. The device may reappear as another jsN.
+            if (isCurrent(id)) delay(RECONNECT_DELAY_MS)
+        }
+    }
+
+    private suspend fun readDevice(device: LinuxJoystickDevice, id: Long) {
+        val stream = FileInputStream(device.path)
+        val accepted = synchronized(lock) {
+            if (!closed && generation == id && deviceFinder.isCurrent(device)) {
+                activeStream = stream
+                mutableState.value = JoystickState(
+                    status = JoystickStatus.Connected,
+                    devicePath = device.path,
                 )
+                true
+            } else {
+                false
+            }
+        }
+
+        if (!accepted) {
+            stream.close()
+            return
+        }
+
+        try {
+            coroutineScope {
+                // A blocked read does not reveal all device removals immediately.
+                // The watcher closes the descriptor if the original device disappeared.
+                val watcher = launch {
+                    while (isActive && isCurrent(id)) {
+                        delay(PRESENCE_CHECK_MS)
+                        if (!deviceFinder.isCurrent(device)) {
+                            updateIfCurrent(id) {
+                                JoystickState(
+                                    status = JoystickStatus.Disconnected,
+                                    devicePath = device.path,
+                                )
+                            }
+                            runCatching { stream.close() }
+                            break
+                        }
+                    }
+                }
+
+                try {
+                    DataInputStream(stream).use { input ->
+                        val bytes = ByteArray(LinuxJoystickEventDecoder.EVENT_SIZE)
+
+                        while (currentCoroutineContext().isActive && isCurrent(id)) {
+                            input.readFully(bytes)
+                            val event = LinuxJoystickEventDecoder.decode(bytes) ?: continue
+
+                            synchronized(lock) {
+                                if (!closed && generation == id &&
+                                    activeStream === stream &&
+                                    mutableState.value.status == JoystickStatus.Connected
+                                ) {
+                                    mutableState.value = mutableState.value.withEvent(event)
+                                }
+                            }
+                        }
+                    }
+                } finally {
+                    watcher.cancel()
+                }
             }
         } finally {
+            runCatching { stream.close() }
+
             synchronized(lock) {
-                if (generation == id) {
+                if (generation == id && activeStream === stream) {
                     activeStream = null
-                    reader = null
                     if (mutableState.value.status == JoystickStatus.Connected) {
-                        mutableState.value = JoystickState(devicePath = devicePath)
+                        mutableState.value = JoystickState(
+                            status = JoystickStatus.Disconnected,
+                            devicePath = device.path,
+                        )
                     }
                 }
             }
         }
     }
+
+    private fun isCurrent(id: Long): Boolean =
+        synchronized(lock) { !closed && generation == id }
 
     private fun updateIfCurrent(id: Long, update: () -> JoystickState) {
         synchronized(lock) {
             if (!closed && generation == id) mutableState.value = update()
         }
     }
+
+    private companion object {
+        const val RECONNECT_DELAY_MS = 750L
+        const val PRESENCE_CHECK_MS = 500L
+    }
 }
 
-private fun JoystickState.withEvent(event: LinuxJoystickEvent): JoystickState {
-    return when (event.type) {
+private fun JoystickState.withEvent(event: LinuxJoystickEvent): JoystickState =
+    when (event.type) {
         LinuxJoystickEventType.Axis -> {
             val updated = axes.toMutableList()
             while (updated.size <= event.number) updated.add(0)
@@ -195,4 +272,3 @@ private fun JoystickState.withEvent(event: LinuxJoystickEvent): JoystickState {
             )
         }
     }
-}
