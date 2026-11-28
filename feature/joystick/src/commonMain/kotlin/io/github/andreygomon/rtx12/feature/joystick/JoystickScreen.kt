@@ -90,7 +90,8 @@ private fun StickPreview(
                 drawLine(Color.LightGray, Offset(cx, 0f), Offset(cx, size.height))
                 drawLine(Color.LightGray, Offset(0f, cy), Offset(size.width, cy))
                 val px = cx + (x / 32767f).coerceIn(-1f, 1f) * radius * 0.8f
-                val py = cy + (y / 32767f).coerceIn(-1f, 1f) * radius * 0.8f
+                // Compose Canvas Y grows downward; invert only the visual direction.
+                val py = cy - (y / 32767f).coerceIn(-1f, 1f) * radius * 0.8f
                 drawCircle(Color(0xFF009688), radius = 13.dp.toPx(), center = Offset(px, py))
             }
             Text("Axis " + xAxis + ": " + x)
