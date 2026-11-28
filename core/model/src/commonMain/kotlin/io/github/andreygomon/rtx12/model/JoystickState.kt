@@ -13,7 +13,7 @@ enum class JoystickStatus {
  */
 data class JoystickState(
     val status: JoystickStatus = JoystickStatus.Disconnected,
-    val devicePath: String = "/dev/input/js0",
+    val devicePath: String = "",
     val axes: List<Int> = emptyList(),
     val buttons: List<Boolean> = emptyList(),
     val lastEventTimeMs: Long? = null,

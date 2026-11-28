@@ -6,6 +6,7 @@ import io.github.andreygomon.rtx12.model.JoystickStatus
 import java.io.DataInputStream
 import java.io.EOFException
 import java.io.FileInputStream
+import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -28,6 +29,7 @@ import kotlinx.coroutines.launch
 class LinuxJoystickSource : JoystickSource {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lock = Any()
+    private val deviceFinder = LinuxJoystickDeviceFinder()
     private val mutableState = MutableStateFlow(JoystickState())
 
     override val state: StateFlow<JoystickState> = mutableState.asStateFlow()
@@ -37,8 +39,8 @@ class LinuxJoystickSource : JoystickSource {
     private var activeStream: FileInputStream? = null
     private var closed = false
 
-    override fun connect(devicePath: String) {
-        require(devicePath.isNotBlank()) { "Device path must not be blank" }
+    override fun connect(devicePath: String?) {
+        val requestedPath = devicePath?.trim()?.takeIf { it.isNotEmpty() }
 
         val id = synchronized(lock) {
             if (closed) return
@@ -49,12 +51,12 @@ class LinuxJoystickSource : JoystickSource {
             reader = null
             mutableState.value = JoystickState(
                 status = JoystickStatus.Connecting,
-                devicePath = devicePath,
+                devicePath = requestedPath.orEmpty(),
             )
             generation
         }
 
-        val newReader = scope.launch { readEvents(devicePath, id) }
+        val newReader = scope.launch { readEvents(requestedPath, id) }
 
         synchronized(lock) {
             if (!closed && id == generation) {
@@ -85,8 +87,26 @@ class LinuxJoystickSource : JoystickSource {
         scope.cancel()
     }
 
-    private suspend fun readEvents(devicePath: String, id: Long) {
+    private suspend fun readEvents(requestedPath: String?, id: Long) {
+        var devicePath = requestedPath.orEmpty()
+
         try {
+            devicePath = requestedPath ?: deviceFinder.findTx12()
+                ?: throw IOException(
+                    "RadioMaster TX12 (1209:4f54) не найден. Проверь USB Joystick Mode.",
+                )
+
+            // Device detection may take time: do not open a stale connection.
+            val current = synchronized(lock) {
+                if (!closed && generation == id) {
+                    mutableState.value = mutableState.value.copy(devicePath = devicePath)
+                    true
+                } else {
+                    false
+                }
+            }
+            if (!current) return
+
             val stream = FileInputStream(devicePath)
             val accepted = synchronized(lock) {
                 if (!closed && generation == id) {

@@ -14,7 +14,7 @@ fun main() = application {
     val state by joystick.state.collectAsState()
 
     DisposableEffect(joystick) {
-        joystick.connect("/dev/input/js0")
+        joystick.connect()
         onDispose { joystick.close() }
     }
 

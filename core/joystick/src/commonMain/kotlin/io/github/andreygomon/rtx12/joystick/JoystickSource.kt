@@ -9,7 +9,8 @@ import kotlinx.coroutines.flow.StateFlow
 interface JoystickSource {
     val state: StateFlow<JoystickState>
 
-    fun connect(devicePath: String = "/dev/input/js0")
+    /** No path means locate the RadioMaster TX12 by USB vendor/product ID. */
+    fun connect(devicePath: String? = null)
     fun disconnect()
     fun close()
 }

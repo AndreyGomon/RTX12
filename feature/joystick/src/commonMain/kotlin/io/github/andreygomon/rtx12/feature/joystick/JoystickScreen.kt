@@ -31,7 +31,17 @@ fun JoystickScreen(
                 Card {
                     Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Статус: " + state.status.name)
-                        OutlinedTextField(value = path, onValueChange = { path = it }, label = { Text("Устройство") })
+                        Text("Устройство: " + state.devicePath.ifEmpty { "не обнаружено" })
+                        OutlinedTextField(
+                            value = path,
+                            onValueChange = { path = it },
+                            label = { Text("Путь вручную (необязательно)") },
+                            placeholder = { Text("Автопоиск TX12 (1209:4f54)") },
+                        )
+                        Text(
+                            "Пустое поле — поиск по USB ID. Введённый путь — подключение без проверки ID.",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(onClick = { onConnect(path) }) { Text("Подключиться") }
                             OutlinedButton(onClick = onDisconnect) { Text("Отключиться") }
