@@ -75,9 +75,6 @@ private fun StickPreview(
     yAxis: Int,
     modifier: Modifier = Modifier,
 ) {
-    // These flags change only how each stick is drawn, not the values read from Linux.
-    var invertY by remember { mutableStateOf(false) }
-
     Card(modifier) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(16.dp),
@@ -85,16 +82,6 @@ private fun StickPreview(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(title, style = MaterialTheme.typography.titleMedium)
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text("Инвертировать Y", style = MaterialTheme.typography.bodySmall)
-                Switch(
-                    checked = invertY,
-                    onCheckedChange = { invertY = it },
-                )
-            }
             Canvas(Modifier.size(176.dp)) {
                 val radius = size.minDimension / 2f
                 val cx = size.width / 2f
@@ -103,17 +90,12 @@ private fun StickPreview(
                 drawLine(Color.LightGray, Offset(cx, 0f), Offset(cx, size.height))
                 drawLine(Color.LightGray, Offset(0f, cy), Offset(size.width, cy))
                 val px = cx + (x / 32767f).coerceIn(-1f, 1f) * radius * 0.8f
-                // Compose Canvas Y grows downward. With no inversion, raw Y+ is drawn upward.
-                val visualY = (y / 32767f).coerceIn(-1f, 1f)
-                val py = cy + (if (invertY) visualY else -visualY) * radius * 0.8f
+                // Positive raw Y is drawn upward: canvas Y increases downward.
+                val py = cy - (y / 32767f).coerceIn(-1f, 1f) * radius * 0.8f
                 drawCircle(Color(0xFF009688), radius = 13.dp.toPx(), center = Offset(px, py))
             }
             Text("Axis " + xAxis + ": " + x)
             Text("Axis " + yAxis + ": " + y)
-            Text(
-                if (invertY) "На экране: Y+ вниз" else "На экране: Y+ вверх",
-                style = MaterialTheme.typography.bodySmall,
-            )
         }
     }
 }
