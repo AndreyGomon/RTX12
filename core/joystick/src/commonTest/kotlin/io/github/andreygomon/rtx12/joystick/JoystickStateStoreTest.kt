@@ -12,6 +12,7 @@ import kotlinx.coroutines.launch
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -35,7 +36,7 @@ class JoystickStateStoreTest {
         try {
             val id = assertNotNull(store.beginConnection())
             store.sample(id, channels, 100)
-            assertEquals(JoystickState(status = JoystickStatus.Connecting), store.state.value)
+            assertEquals(JoystickState(status = JoystickStatus.Connecting, connectionId = id), store.state.value)
 
             assertTrue(store.connected(id, device))
             store.sample(id, channels, 101)
@@ -52,6 +53,7 @@ class JoystickStateStoreTest {
                 observed.map { it.status },
             )
             assertEquals(listOf(0L, 0L, 0L, 1L, 2L), observed.map { it.sampleCount })
+            assertEquals(listOf(0L, id, id, id, id), observed.map { it.connectionId })
             assertEquals(channels, observed[3].channels)
             assertEquals(101L, observed[3].sampleTimeMs)
             assertEquals(102L, observed[4].sampleTimeMs)
@@ -68,7 +70,7 @@ class JoystickStateStoreTest {
 
         store.disconnect()
 
-        val disconnected = JoystickState(device = device)
+        val disconnected = JoystickState(device = device, connectionId = id + 1)
         assertEquals(disconnected, store.state.value)
         assertFalse(store.isCurrent(id))
         assertStaleCallbacksIgnored(store, id, disconnected)
@@ -85,6 +87,7 @@ class JoystickStateStoreTest {
             status = JoystickStatus.Error,
             device = device,
             errorMessage = "Device unplugged",
+            connectionId = id + 1,
         )
         assertEquals(failed, store.state.value)
         assertFalse(store.isCurrent(id))
@@ -98,7 +101,7 @@ class JoystickStateStoreTest {
         store.fail(oldId, "Disconnected")
 
         val newId = assertNotNull(store.beginConnection())
-        val connecting = JoystickState(status = JoystickStatus.Connecting)
+        val connecting = JoystickState(status = JoystickStatus.Connecting, connectionId = newId)
         assertEquals(connecting, store.state.value)
         assertStaleCallbacksIgnored(store, oldId, connecting)
 
@@ -122,9 +125,26 @@ class JoystickStateStoreTest {
 
         assertTrue(store.isCurrent(newId))
         assertFalse(store.isCurrent(oldId))
-        val connecting = JoystickState(status = JoystickStatus.Connecting)
+        val connecting = JoystickState(status = JoystickStatus.Connecting, connectionId = newId)
         assertEquals(connecting, store.state.value)
         assertStaleCallbacksIgnored(store, oldId, connecting)
+    }
+
+    @Test
+    fun reconnectChangesConnectedSnapshotEvenWhenIntermediateStatesAreMissed() {
+        val store = JoystickStateStore()
+        connectAndSample(store)
+        val before = store.state.value
+
+        // A slow StateFlow collector can see only these two otherwise identical snapshots.
+        connectAndSample(store)
+        val after = store.state.value
+
+        assertEquals(JoystickStatus.Connected, before.status)
+        assertEquals(JoystickStatus.Connected, after.status)
+        assertNotEquals(before.connectionId, after.connectionId)
+        assertNotEquals(before, after)
+        assertEquals(before.copy(connectionId = after.connectionId), after)
     }
 
     @Test
@@ -134,7 +154,7 @@ class JoystickStateStoreTest {
 
         store.disconnected(id)
 
-        assertEquals(JoystickState(device = device), store.state.value)
+        assertEquals(JoystickState(device = device, connectionId = id + 1), store.state.value)
         assertFalse(store.isCurrent(id))
     }
 
@@ -145,7 +165,7 @@ class JoystickStateStoreTest {
 
         store.close()
 
-        val closed = JoystickState(device = device)
+        val closed = JoystickState(device = device, connectionId = id + 1)
         assertEquals(closed, store.state.value)
         assertNull(store.beginConnection())
         assertStaleCallbacksIgnored(store, id, closed)
@@ -165,9 +185,10 @@ class JoystickStateStoreTest {
         try {
             val id = assertNotNull(store.beginConnection())
 
-            assertEquals(JoystickState(), store.state.value)
+            val disconnected = JoystickState(connectionId = id + 1)
+            assertEquals(disconnected, store.state.value)
             assertFalse(store.isCurrent(id))
-            assertStaleCallbacksIgnored(store, id, JoystickState())
+            assertStaleCallbacksIgnored(store, id, disconnected)
         } finally {
             collector.cancel()
         }
@@ -187,7 +208,7 @@ class JoystickStateStoreTest {
             assertFalse(store.connected(id, device))
             store.sample(id, channels, 100)
 
-            assertEquals(JoystickState(device = device), store.state.value)
+            assertEquals(JoystickState(device = device, connectionId = id + 1), store.state.value)
             assertFalse(store.isCurrent(id))
         } finally {
             collector.cancel()

@@ -15,6 +15,8 @@ data class JoystickState(
     val sampleTimeMs: Long? = null,
     val sampleCount: Long = 0L,
     val errorMessage: String? = null,
+    /** Changes on reconnect even if a StateFlow collector misses the disconnected snapshot. */
+    val connectionId: Long = 0L,
 ) {
     fun axis(index: Int): Float = channels.axis(index)
     fun button(index: Int): Boolean = channels.button(index)

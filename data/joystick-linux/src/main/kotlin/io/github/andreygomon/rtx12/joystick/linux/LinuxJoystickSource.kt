@@ -5,6 +5,7 @@ import io.github.andreygomon.rtx12.joystick.JoystickStateStore
 import io.github.andreygomon.rtx12.model.JoystickDevice
 import io.github.andreygomon.rtx12.model.RcChannels
 import java.io.DataInputStream
+import java.io.EOFException
 import java.io.FileInputStream
 import java.io.IOException
 import java.nio.channels.Channels
@@ -16,9 +17,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
@@ -110,8 +109,6 @@ class LinuxJoystickSource : JoystickSource {
                             store.sample(id, channels, System.nanoTime() / 1_000_000)
                         }
                     }
-                } finally {
-                    watcher.cancel()
                 }
             }
         } catch (_: CancellationException) {
@@ -144,3 +141,4 @@ private fun RcChannels.withEvent(event: LinuxJoystickEvent): RcChannels = when (
         updated[event.number] = event.value != 0
         RcChannels(axes, updated)
     }
+}

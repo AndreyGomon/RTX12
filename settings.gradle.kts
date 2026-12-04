@@ -21,6 +21,7 @@ include(
     ":core:joystick",
     ":data:joystick-linux",
     ":data:joystick",
+    ":data:udp",
     ":feature:joystick",
     ":apps:transmitter",
     ":apps:receiver",

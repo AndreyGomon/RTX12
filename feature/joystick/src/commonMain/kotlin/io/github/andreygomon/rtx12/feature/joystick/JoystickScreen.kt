@@ -22,6 +22,7 @@ fun JoystickScreen(
     devices: List<JoystickDevice>,
     onConnect: (String?) -> Unit,
     onDisconnect: () -> Unit,
+    networkPanel: @Composable () -> Unit = {},
 ) {
     var selectedId by remember { mutableStateOf<String?>(null) }
     var deviceMenu by remember { mutableStateOf(false) }
@@ -38,6 +39,7 @@ fun JoystickScreen(
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 Text("remoteTX12 · Transmitter", style = MaterialTheme.typography.headlineMedium)
+                networkPanel()
                 Card {
                     Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Статус: " + state.status.name)

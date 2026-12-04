@@ -20,8 +20,10 @@ dependencies {
     implementation(project(":core:model"))
     implementation(project(":core:joystick"))
     implementation(project(":data:joystick"))
+    implementation(project(":data:udp"))
     implementation(project(":feature:joystick"))
     implementation(compose.desktop.currentOs)
+    implementation(compose.material3)
     implementation(libs.kotlinx.coroutines.swing)
 }
 

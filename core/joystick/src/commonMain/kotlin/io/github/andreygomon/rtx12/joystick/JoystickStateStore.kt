@@ -22,13 +22,13 @@ class JoystickStateStore {
     fun beginConnection(): Long? {
         if (closed) return null
         val id = ++generation
-        mutableState.value = JoystickState(status = JoystickStatus.Connecting)
+        mutableState.value = JoystickState(status = JoystickStatus.Connecting, connectionId = id)
         return id
     }
 
     fun connected(id: Long, device: JoystickDevice): Boolean {
         if (!isCurrent(id)) return false
-        mutableState.value = JoystickState(status = JoystickStatus.Connected, device = device)
+        mutableState.value = JoystickState(status = JoystickStatus.Connected, device = device, connectionId = id)
         return isCurrent(id) && mutableState.value.status == JoystickStatus.Connected
     }
 
@@ -48,6 +48,7 @@ class JoystickStateStore {
             status = JoystickStatus.Error,
             device = mutableState.value.device,
             errorMessage = message,
+            connectionId = generation,
         )
     }
 
@@ -57,7 +58,7 @@ class JoystickStateStore {
 
     fun disconnect() {
         generation++
-        mutableState.value = JoystickState(device = mutableState.value.device)
+        mutableState.value = JoystickState(device = mutableState.value.device, connectionId = generation)
     }
 
     fun close() {

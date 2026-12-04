@@ -17,15 +17,17 @@ java {
 }
 
 dependencies {
+    implementation(project(":data:udp"))
     implementation(compose.desktop.currentOs)
     implementation(compose.material3)
+    implementation(libs.kotlinx.coroutines.swing)
 }
 
 compose.desktop {
     application {
         mainClass = "io.github.andreygomon.rtx12.receiver.MainKt"
         nativeDistributions {
-            targetFormats(TargetFormat.Deb)
+            targetFormats(TargetFormat.Deb, TargetFormat.Msi)
             packageName = "rtx12-receiver"
             packageVersion = "0.1.0"
         }

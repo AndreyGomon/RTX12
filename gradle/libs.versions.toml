@@ -5,10 +5,13 @@ agp = "8.10.1"
 coroutines = "1.10.2"
 junit = "4.13.2"
 lwjgl = "3.3.6"
+ktor = "3.3.1"
 
 [libraries]
 kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }
 kotlinx-coroutines-swing = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-swing", version.ref = "coroutines" }
+kotlinx-coroutines-test = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-test", version.ref = "coroutines" }
+ktor-network = { module = "io.ktor:ktor-network", version.ref = "ktor" }
 junit = { module = "junit:junit", version.ref = "junit" }
 lwjgl-core = { module = "org.lwjgl:lwjgl", version.ref = "lwjgl" }
 lwjgl-glfw = { module = "org.lwjgl:lwjgl-glfw", version.ref = "lwjgl" }
