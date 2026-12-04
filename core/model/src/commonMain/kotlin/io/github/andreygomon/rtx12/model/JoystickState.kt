@@ -7,19 +7,15 @@ enum class JoystickStatus {
     Error,
 }
 
-/**
- * Values come directly from the Linux joystick API, without calibration.
- * Linux typically reports signed 16-bit axis positions (-32767..32767).
- */
+/** A platform-neutral snapshot; sampleTimeMs uses the source's monotonic clock. */
 data class JoystickState(
     val status: JoystickStatus = JoystickStatus.Disconnected,
-    val devicePath: String = "",
-    val axes: List<Int> = emptyList(),
-    val buttons: List<Boolean> = emptyList(),
-    val lastEventTimeMs: Long? = null,
-    val eventCount: Long = 0L,
+    val device: JoystickDevice? = null,
+    val channels: RcChannels = RcChannels(),
+    val sampleTimeMs: Long? = null,
+    val sampleCount: Long = 0L,
     val errorMessage: String? = null,
 ) {
-    fun axis(index: Int): Int = axes.getOrElse(index) { 0 }
-    fun button(index: Int): Boolean = buttons.getOrElse(index) { false }
+    fun axis(index: Int): Float = channels.axis(index)
+    fun button(index: Int): Boolean = channels.button(index)
 }

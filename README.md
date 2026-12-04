@@ -1,92 +1,131 @@
 # rtx12 — remoteTX12
 
-Kotlin Multiplatform + Compose Multiplatform, проект для диагностики пульта RadioMaster TX12 под Linux.
+Kotlin Multiplatform + Compose Multiplatform: диагностика RadioMaster TX12 в USB Joystick Mode. Desktop-приложение работает через LWJGL/GLFW; Android-адаптер принимает стандартные события контроллера. Управляющие команды и UDP-пакеты пока не отправляются.
 
-**Текущий этап:** автоматический поиск TX12 по USB VID/PID и чтение бинарных событий из обнаруженного `/dev/input/js*` и отображение двух стиков, всех обнаруженных осей и кнопок в окне. Никаких управляющих команд дрону не отправляется.
+## Архитектура
 
-## Структура
+| Модуль | Назначение |
+| --- | --- |
+| `:core:model` | Общие `RcChannels`, `JoystickDevice`, `JoystickState`, нормализация осей |
+| `:core:joystick` | `JoystickSource`, общий `JoystickStateStore`, поколения подключений и сброс данных |
+| `:data:joystick` | KMP: Android `InputManager` + события Activity; Desktop LWJGL/GLFW |
+| `:feature:joystick` | Общий Compose UI: список устройств, оси, кнопки, назначение осей стиков |
+| `:apps:transmitter` | Desktop-приложение Linux/Windows, опрос GLFW на основном потоке |
+| `:apps:receiver` | Desktop-заглушка будущего сетевого приёмника |
+| `:data:joystick-linux` | Отдельный диагностический адаптер `/dev/input/js*`; не входит в зависимости Transmitter |
 
-- `:core:model` — KMP-модели состояний;
-- `:core:joystick` — платформонезависимый контракт `JoystickSource`;
-- `:data:joystick-linux` — Linux/JVM чтение `js_event`, декодер, тесты;
-- `:feature:joystick` — Compose Multiplatform UI;
-- `:apps:transmitter` — Desktop-приложение с живыми показаниями;
-- `:apps:receiver` — второе Desktop-приложение, пока заглушка для будущего UDP.
+Поток данных: платформенный ввод → `RcChannels` → `JoystickStateStore.state` → UI. Будущая упаковка пакетов и транспорт будут потребителями этого состояния. Ни общая модель, ни UI не импортируют Android или GLFW; собственный `expect/actual` для выбора источника не нужен — приложение передаёт реализацию интерфейса.
 
-Основа организации: https://github.com/AndreyGomon/weather, но добавлено физическое разделение на Gradle-сабмодули.
+`RcChannels` хранит нормализованные оси `−1…1` и кнопки. Массивы копируются на входе и при выдаче наружу, сравниваются по содержимому: изменение внешнего массива не может незаметно изменить уже опубликованный `StateFlow`. Нормализация не вводит deadzone и не заменяет калибровку. Диапазон `0…1` на Android преобразуется в `−1…1`.
 
-## Требования
+`JoystickState` содержит устройство, каналы, число снимков, время последнего снимка и ошибку. `sampleTimeMs` — монотонное время источника, а не Unix-время; до первого события оно `null`. Отключение, ошибка, потеря устройства и закрытие очищают каналы. `close()` терминален. `StateFlow` представляет последнее состояние: короткие нажатия между опросами/наблюдениями могут быть пропущены.
 
-Ubuntu/Linux, **JDK 17**, Android SDK API 35 (для конфигурации KMP Android-target библиотек), RadioMaster TX12 с USB Joystick Mode. Устройство обнаружено как `1209:4f54 Generic Radiomaster TX12 Joystick` и `/dev/input/js0`.
+Общий store не запускает потоки: адаптер сериализует его вызовы. Desktop использует основной JVM-поток, Android — Android main, диагностический Linux-адаптер — собственный lock.
 
-Команды диагностики:
+## Desktop: Linux и Windows
 
-```bash
-lsusb
-ls -l /dev/input/js*
-sudo apt install joystick
-jstest /dev/input/js0
-```
+1. Подключите TX12 USB-кабелем и выберите на пульте **USB Joystick**.
+2. Запустите Transmitter. При старте выполняется автопоиск TX12; любой другой контроллер можно выбрать в списке вручную.
+3. Проверьте оси и кнопки. Назначьте X/Y каждого стика в интерфейсе: нумерация зависит от ОС и драйвера. Выбор действует в текущем UI-сеансе и пока не является сохранённым RC-профилем.
 
-## Запуск
+GLFW читает все joystick axes/buttons, а не ограниченный набор стандартного gamepad mapping. Автовыбор использует имя с TX12 или известную сигнатуру VID/PID в GUID; GLFW не предоставляет отдельного переносимого VID/PID API. Ручной ID имеет вид `glfw:N`, это текущий слот, а не постоянная идентичность устройства. При исчезновении выбранного устройства данные сбрасываются; для нового подключения нажмите «Подключиться».
 
-В Android Studio откройте корень проекта как Gradle-проект и дождитесь успешного **Gradle Sync**. Это **Desktop JVM**, а не Android application: кнопка Android **Assemble/Run** без выбранной конфигурации не запустит приложение.
+Опрос выполняется примерно с частотой 100 Гц. `runBlocking` удерживает цикл GLFW на исходном JVM main thread; `launchApplication` запускает Compose на Swing EDT. UI передаёт команды через очередь. Инициализация, чтение, `glfwPollEvents` и завершение GLFW выполняются одним владельцем. Создавать дополнительное GLFW-окно не требуется. Перенос опроса в `Dispatchers.IO` или Compose `LaunchedEffect` нарушит [потоковые требования GLFW](https://www.glfw.org/docs/3.4/intro_guide.html#thread_safety).
 
-В репозитории предусмотрены общие IDE-конфигурации:
+На Linux GLFW использует системные устройства ввода. Root обычно не нужен при корректных ACL/udev, но библиотека не обходит права доступа. Если устройство не видно, проверьте USB Joystick Mode и права пользователя. Не запускайте IDE от root. Подробнее о [joystick API GLFW](https://www.glfw.org/docs/3.4/input_guide.html#joystick).
 
-- **RTX12 - Transmitter** — запуск `:apps:transmitter:run`;
-- **RTX12 - Receiver** — запуск `:apps:receiver:run`.
+Сборка выбирает LWJGL natives для Linux/Windows x64/ARM64. Windows и подключение реального TX12 требуют проверки на соответствующем оборудовании; наличие natives не заменяет такую проверку. macOS в этой конфигурации не поддерживается.
 
-После `git pull` синхронизируйте Gradle и выберите нужную конфигурацию в верхнем выпадающем меню запуска Android Studio. **Gradle JVM = JDK 21** подходит; Kotlin JVM bytecode target проекта — 17.
+## Сборка и запуск
 
-Если Android Studio не показывает конфигурации, запустите Gradle-задачу через окно **Gradle** или терминал:
-
+Требуются JDK 17+ и Android SDK API 35: проект конфигурирует Android-target общих библиотек. JVM bytecode target — 17. Версии Kotlin/Compose/AGP остаются в `gradle/libs.versions.toml`; LWJGL закреплён на 3.3.6.
 
 ```bash
-git clone https://github.com/AndreyGomon/RTX12.git
-cd RTX12
-chmod +x gradlew
 ./gradlew :apps:transmitter:run
+./gradlew :apps:receiver:run
 ```
 
-Для второго приложения: `./gradlew :apps:receiver:run`.
+На Windows используйте `gradlew.bat`. IDE-конфигурации в `.run`: **RTX12 - Transmitter**, **RTX12 - Receiver**. Это Desktop-приложения; исполняемого Android-приложения в репозитории пока нет.
 
-Для тестов бинарного декодера: `./gradlew :data:joystick-linux:test`.
+Проверки:
 
-Если у пользователя нет доступа на чтение `/dev/input/js0`, проверьте права и соответствующую группу или правила udev. Не запускайте Android Studio от root.
-
-## Автоматическое обнаружение TX12
-
-При запуске Transmitter выполняет **один** поиск (не фоновый мониторинг) устройств `/sys/class/input/js*/device/id/{vendor,product}`. Идентификатор TX12: **1209:4f54**. Для найденного устройства открывается соответствующий `/dev/input/jsN` — это может быть не `js0`, если другие контроллеры уже подключены.
-
-Поле **«Путь вручную (необязательно)»** по умолчанию пустое. При нажатии «Подключиться» с пустым полем устройство снова ищется по VID/PID. Введённый вручную путь (например, `/dev/input/js1`) используется как диагностический обход автопоиска **без проверки VID/PID**. Фактически выбранный путь показывается строкой «Устройство».
-
-Если TX12 отсутствует, будет показан `Error`; после подключения USB можно повторить поиск кнопкой. Автоматическое переподключение после потери USB будет реализовано отдельным этапом.
-
-Для проверки идентификатора вручную:
 ```bash
-for p in /sys/class/input/js*; do
-  echo "$p: $(cat "$p/device/id/vendor" 2>/dev/null):$(cat "$p/device/id/product" 2>/dev/null)"
-done
+./gradlew :core:model:desktopTest :core:joystick:desktopTest :data:joystick:desktopTest :data:joystick-linux:test
+./gradlew :data:joystick:compileDebugKotlinAndroid :feature:joystick:compileDebugKotlinAndroid
+./gradlew :apps:transmitter:compileKotlin :apps:receiver:compileKotlin
 ```
 
-Тесты обнаружения: `./gradlew :data:joystick-linux:test`.
+Desktop unit-тесты используют подменяемый backend, поэтому не требуют графической сессии или USB-пульта. Нативная проверка GLFW и аппаратная проверка выполняются отдельно.
 
-## Формат Linux Joystick API
+## Интеграция Android
 
-Событие занимает ровно 8 байт:
+Добавьте `implementation(project(":data:joystick"))` в Android host и создайте `AndroidJoystickSource(this)` в Activity. `InputManager` сообщает об устройствах, а значения доставляет Activity через `MotionEvent` и `KeyEvent`. Делегируйте `dispatch*`, чтобы получить события до Compose/View:
 
-- байты 0–3: время события, unsigned 32-bit, мс;
-- байты 4–5: значение, signed 16-bit;
-- байт 6: тип: 1 = кнопка, 2 = ось, дополнительный флаг 0x80 = начальное состояние;
-- байт 7: номер оси/кнопки.
+```kotlin
+private lateinit var joystick: AndroidJoystickSource
+private var resumed = false
+private var windowFocused = false
 
-Источник читает поток последовательно при помощи `DataInputStream.readFully`; декодер использует `ByteOrder.nativeOrder()`. При отключении поток закрывается и чтение останавливается.
+override fun onCreate(savedInstanceState: Bundle?) {
+    super.onCreate(savedInstanceState)
+    joystick = AndroidJoystickSource(this)
+    joystick.onFocusChanged(false)
+    joystick.connect()
+    // setContent { collect joystick.state/devices and pass them to JoystickScreen }
+}
 
-Пока сопоставление из предварительного теста: левый стик X=axis3, Y=axis2; правый X=axis0, Y=axis1. Стики не доводились до крайних положений: **калибровка не делалась**, используются сырые значения осей, нормализованные для отрисовки на полный диапазон ±32767.
+override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean =
+    (::joystick.isInitialized && joystick.onGenericMotionEvent(event)) ||
+        super.dispatchGenericMotionEvent(event)
 
-## Что дальше
+override fun dispatchKeyEvent(event: KeyEvent): Boolean =
+    (::joystick.isInitialized && joystick.onKeyEvent(event)) || super.dispatchKeyEvent(event)
 
-Следующий этап — контракт транспортного уровня и UDP/Ethernet sender/receiver, номера пакетов, времена, свежесть сообщений, watchdog/failsafe, тесты для сетевого протокола. Пока проект выполняет только локальную диагностику.
+override fun onResume() {
+    super.onResume()
+    resumed = true
+    updateInputFocus()
+}
 
-**Ограничение:** сборка и работа с реальным TX12 не проверены автоматически в этой среде. При первом импорте в Android Studio может понадобиться настроенный Android SDK и загрузка Gradle-зависимостей.
+override fun onPause() {
+    resumed = false
+    updateInputFocus()
+    super.onPause()
+}
+
+override fun onWindowFocusChanged(hasFocus: Boolean) {
+    super.onWindowFocusChanged(hasFocus)
+    windowFocused = hasFocus
+    updateInputFocus()
+}
+
+private fun updateInputFocus() {
+    if (::joystick.isInitialized) joystick.onFocusChanged(resumed && windowFocused)
+}
+
+override fun onDestroy() {
+    if (::joystick.isInitialized) joystick.close()
+    super.onDestroy()
+}
+```
+
+Адаптер фильтрует выбранное устройство, автоматически ищет VID/PID `1209:4f54`, выдаёт каталог с ID `android:N`, нормализует `MotionRange.min/max` и именует оси/кнопки Android. При потере фокуса каналы очищаются; после возврата нужен новый input event. Android API не позволяет прочитать текущее положение стиков синхронным опросом. События устройств могут восстановить запрошенное соединение; явный `disconnect()` отменяет это желание.
+
+Система обрабатывает HID, поэтому разрешение `UsbManager` не требуется для этого пути. Телефон должен поддерживать подключение USB-контроллера. Основание: [Android controller input](https://developer.android.com/games/sdk/game-controller/controller-input), [InputManager](https://developer.android.com/reference/android/hardware/input/InputManager).
+
+## Диагностический Linux-адаптер
+
+`LinuxJoystickSource` остаётся доступен отдельно для сравнения с `jstest` или диагностики `/dev/input/jsN`. Пустой ID ищет TX12 через sysfs VID/PID, ручной ID — путь к узлу. Он преобразует signed 16-bit оси в общий диапазон, использует общий store и закрываемый `FileChannel`, который прерывает ожидающее чтение. Декодер и sysfs finder не нужны Desktop-приложению и не дублируют его обработку состояния.
+
+## Следующий этап: общий протокол и UDP
+
+Это проект решения, транспорт ещё не реализован:
+
+- `:core:protocol/commonMain`: собственный версионированный бинарный пакет — magic/version, sequence, время снимка отправителя, число осей/кнопок, оси int16 и битовая маска кнопок. Явно зафиксировать порядок байтов, предельный размер датаграммы и валидацию длины. Такой формат не объявляется совместимым с MAVLink или CRSF.
+- `:data:transport/commonMain`: `io.ktor:ktor-network`, `SelectorManager`, UDP sender/receiver. Для текущих Android/JVM targets отдельный `expect/actual` для сокетов не требуется. Не следует переносить это обещание на браузерные targets; API сырых сокетов имеет платформенные ограничения и помечен экспериментальным. См. [Ktor sockets](https://ktor.io/docs/server-sockets.html).
+- Отправка последнего валидного снимка отдельным циклом 50–100 Гц. Нельзя привязывать частоту отправки только к `StateFlow.collect`: Android генерирует события при изменениях. Отсутствие движения само по себе не означает потерю соединения.
+- Приёмник проверяет sequence и длину, считает свежесть по своему монотонному времени получения, сбрасывает управление при потере связи. Время отправителя не является локальным временем приёмника.
+- Сопоставление каналов, инверсия, калибровка и профиль пульта выполняются до упаковки. Выбор осей в диагностическом UI не подменяет такой профиль.
+- Для Android host сети понадобится `android.permission.INTERNET`. Адрес/порт и действие при потере связи должны стать явными настройками приложений.
+
+Процент общего кода заранее не фиксируется: общими будут модель, состояние, профиль, протокол, транспорт и UI; платформенными остаются получение HID-событий и жизненный цикл.

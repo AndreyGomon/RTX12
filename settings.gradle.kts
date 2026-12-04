@@ -20,6 +20,7 @@ include(
     ":core:model",
     ":core:joystick",
     ":data:joystick-linux",
+    ":data:joystick",
     ":feature:joystick",
     ":apps:transmitter",
     ":apps:receiver",

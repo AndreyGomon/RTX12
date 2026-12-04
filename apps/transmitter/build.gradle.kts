@@ -19,7 +19,7 @@ java {
 dependencies {
     implementation(project(":core:model"))
     implementation(project(":core:joystick"))
-    implementation(project(":data:joystick-linux"))
+    implementation(project(":data:joystick"))
     implementation(project(":feature:joystick"))
     implementation(compose.desktop.currentOs)
     implementation(libs.kotlinx.coroutines.swing)
@@ -29,7 +29,7 @@ compose.desktop {
     application {
         mainClass = "io.github.andreygomon.rtx12.transmitter.MainKt"
         nativeDistributions {
-            targetFormats(TargetFormat.Deb)
+            targetFormats(TargetFormat.Deb, TargetFormat.Msi)
             packageName = "rtx12-transmitter"
             packageVersion = "0.1.0"
         }

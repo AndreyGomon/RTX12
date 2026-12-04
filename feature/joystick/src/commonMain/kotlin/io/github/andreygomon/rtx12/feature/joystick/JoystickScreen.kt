@@ -12,15 +12,25 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.dp
+import io.github.andreygomon.rtx12.model.JoystickDevice
 import io.github.andreygomon.rtx12.model.JoystickState
+import kotlin.math.roundToInt
 
 @Composable
 fun JoystickScreen(
     state: JoystickState,
-    onConnect: (String) -> Unit,
+    devices: List<JoystickDevice>,
+    onConnect: (String?) -> Unit,
     onDisconnect: () -> Unit,
 ) {
-    var path by remember { mutableStateOf(state.devicePath) }
+    var selectedId by remember { mutableStateOf<String?>(null) }
+    var deviceMenu by remember { mutableStateOf(false) }
+    val mappings = remember { mutableStateMapOf<String, StickMapping>() }
+    val deviceId = state.device?.id.orEmpty()
+    val mapping = mappings[deviceId] ?: StickMapping()
+    fun updateMapping(update: (StickMapping) -> StickMapping) {
+        mappings[deviceId] = update(mappings[deviceId] ?: StickMapping())
+    }
     MaterialTheme {
         Surface(Modifier.fillMaxSize()) {
             Column(
@@ -31,46 +41,96 @@ fun JoystickScreen(
                 Card {
                     Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Статус: " + state.status.name)
-                        Text("Устройство: " + state.devicePath.ifEmpty { "не обнаружено" })
-                        OutlinedTextField(
-                            value = path,
-                            onValueChange = { path = it },
-                            label = { Text("Путь вручную (необязательно)") },
-                            placeholder = { Text("Автопоиск TX12 (1209:4f54)") },
-                        )
-                        Text(
-                            "Пустое поле — поиск по USB ID. Введённый путь — подключение без проверки ID.",
-                            style = MaterialTheme.typography.bodySmall,
-                        )
+                        Text("Устройство: " + (state.device?.name ?: "не обнаружено"))
+                        Box {
+                            OutlinedButton(onClick = { deviceMenu = true }) {
+                                Text(if (selectedId == null) "Автопоиск TX12" else
+                                    devices.firstOrNull { it.id == selectedId }?.let { "${it.name} (${it.id})" }
+                                        ?: "Выбранное устройство отключено")
+                            }
+                            DropdownMenu(expanded = deviceMenu, onDismissRequest = { deviceMenu = false }) {
+                                DropdownMenuItem(text = { Text("Автопоиск TX12") }, onClick = {
+                                    selectedId = null
+                                    deviceMenu = false
+                                })
+                                devices.forEach { device ->
+                                    DropdownMenuItem(text = { Text("${device.name} (${device.id})") }, onClick = {
+                                        selectedId = device.id
+                                        deviceMenu = false
+                                    })
+                                }
+                            }
+                        }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(onClick = { onConnect(path) }) { Text("Подключиться") }
+                            Button(onClick = { onConnect(selectedId) }) { Text("Подключиться") }
                             OutlinedButton(onClick = onDisconnect) { Text("Отключиться") }
                         }
                         state.errorMessage?.let { Text("Ошибка: " + it, color = MaterialTheme.colorScheme.error) }
-                        Text("Событий: " + state.eventCount)
+                        Text("Снимков: " + state.sampleCount)
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    StickPreview("Левый стик", state.axis(3), state.axis(2), 3, 2, Modifier.weight(1f))
-                    StickPreview("Правый стик", state.axis(0), state.axis(1), 0, 1, Modifier.weight(1f))
+                    StickPreview(
+                        "Левый стик", state, mapping.leftX, mapping.leftY,
+                        { axis -> updateMapping { it.copy(leftX = axis) } },
+                        { axis -> updateMapping { it.copy(leftY = axis) } },
+                        Modifier.weight(1f),
+                    )
+                    StickPreview(
+                        "Правый стик", state, mapping.rightX, mapping.rightY,
+                        { axis -> updateMapping { it.copy(rightX = axis) } },
+                        { axis -> updateMapping { it.copy(rightY = axis) } },
+                        Modifier.weight(1f),
+                    )
                 }
                 Card {
                     Column(Modifier.fillMaxWidth().padding(16.dp)) {
-                        Text("Все оси", style = MaterialTheme.typography.titleMedium)
-                        state.axes.forEachIndexed { index, value ->
-                            Text("Axis " + index + ": " + value)
+                        Text("Все оси · −1…1", style = MaterialTheme.typography.titleMedium)
+                        repeat(state.channels.axisCount) { index ->
+                            Text(axisName(state, index) + ": " + displayAxis(state.axis(index)))
                         }
                     }
                 }
                 Card {
                     Column(Modifier.fillMaxWidth().padding(16.dp)) {
                         Text("Кнопки", style = MaterialTheme.typography.titleMedium)
-                        state.buttons.forEachIndexed { index, pressed ->
-                            Text("Button " + index + ": " + (if (pressed) "pressed" else "released"))
+                        repeat(state.channels.buttonCount) { index ->
+                            val name = state.device?.buttonNames?.getOrNull(index) ?: "Button $index"
+                            Text(name + ": " + if (state.button(index)) "нажата" else "отпущена")
                         }
                     }
                 }
-                Text("Сырые значения без калибровки. Сопоставление осей предварительное.")
+                Text("Значения нормализованы без калибровки. Выберите оси стиков для своего устройства; порядок зависит от платформы.")
+            }
+        }
+    }
+}
+
+private data class StickMapping(
+    val leftX: Int = 3,
+    val leftY: Int = 2,
+    val rightX: Int = 0,
+    val rightY: Int = 1,
+)
+
+private fun axisName(state: JoystickState, index: Int): String =
+    state.device?.axisNames?.getOrNull(index) ?: "Axis $index"
+
+private fun displayAxis(value: Float): String = ((value * 1000).roundToInt() / 1000f).toString()
+
+@Composable
+private fun AxisSelector(label: String, state: JoystickState, selected: Int, onSelect: (Int) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        TextButton(onClick = { expanded = true }, enabled = state.channels.axisCount > 0) {
+            Text("$label: " + axisName(state, selected))
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            repeat(state.channels.axisCount) { index ->
+                DropdownMenuItem(text = { Text(axisName(state, index)) }, onClick = {
+                    onSelect(index)
+                    expanded = false
+                })
             }
         }
     }
@@ -79,10 +139,11 @@ fun JoystickScreen(
 @Composable
 private fun StickPreview(
     title: String,
-    x: Int,
-    y: Int,
+    state: JoystickState,
     xAxis: Int,
     yAxis: Int,
+    onXSelect: (Int) -> Unit,
+    onYSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Card(modifier) {
@@ -99,13 +160,13 @@ private fun StickPreview(
                 drawCircle(Color.Gray, radius, style = Stroke(2.dp.toPx()))
                 drawLine(Color.LightGray, Offset(cx, 0f), Offset(cx, size.height))
                 drawLine(Color.LightGray, Offset(0f, cy), Offset(size.width, cy))
-                val px = cx + (x / 32767f).coerceIn(-1f, 1f) * radius * 0.8f
-                // Positive raw Y is drawn upward: canvas Y increases downward.
-                val py = cy - (y / 32767f).coerceIn(-1f, 1f) * radius * 0.8f
+                val px = cx + state.axis(xAxis) * radius * 0.8f
+                val py = cy - state.axis(yAxis) * radius * 0.8f
                 drawCircle(Color(0xFF009688), radius = 13.dp.toPx(), center = Offset(px, py))
             }
-            Text("Axis " + xAxis + ": " + x)
-            Text("Axis " + yAxis + ": " + y)
+            AxisSelector("X", state, xAxis, onXSelect)
+            AxisSelector("Y", state, yAxis, onYSelect)
+            Text("X: ${displayAxis(state.axis(xAxis))} · Y: ${displayAxis(state.axis(yAxis))}")
         }
     }
 }
