@@ -2,27 +2,72 @@ package io.github.andreygomon.rtx12.joystick.linux
 
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.attribute.BasicFileAttributes
 
 /**
- * Resolves the Linux joystick node for the RadioMaster TX12 USB HID device.
- *
- * /dev/input/jsN numbering is not stable across reboots or device connections.
- * sysfs associates each jsN entry with the corresponding input device identity.
+ * A particular Linux input device instance. Both the js node and the sysfs
+ * input instance can change when the same USB controller is reconnected.
+ */
+internal data class LinuxJoystickDevice(
+    val path: String,
+    val fileKey: String?,
+    val sysfsTarget: String?,
+)
+
+/**
+ * Finds RadioMaster TX12 by VID/PID, regardless of its /dev/input/jsN number.
+ * Uses sysfs from the kernel, with no fixed USB-port or device-index assumptions.
  */
 internal class LinuxJoystickDeviceFinder(
     private val sysInputDirectory: Path = Path.of("/sys/class/input"),
     private val devInputDirectory: Path = Path.of("/dev/input"),
 ) {
-    fun findTx12(): String? {
+    fun findTx12(): String? = findTx12Device()?.path
+
+    fun findTx12Device(): LinuxJoystickDevice? {
         if (!Files.isDirectory(sysInputDirectory)) return null
 
-        Files.newDirectoryStream(sysInputDirectory, "js*").use { devices ->
-            return devices.asSequence()
-                .filter { it.fileName.toString().matches(JOYSTICK_NAME) }
-                .sortedBy { it.fileName.toString().substring(2).toInt() }
-                .firstOrNull(::isTx12)
-                ?.let { devInputDirectory.resolve(it.fileName).toString() }
+        return runCatching {
+            Files.newDirectoryStream(sysInputDirectory, "js*").use { entries ->
+                entries.asSequence()
+                    .filter { it.fileName.toString().matches(JOYSTICK_NAME) }
+                    .sortedBy { it.fileName.toString().substring(2).toInt() }
+                    .firstNotNullOfOrNull { entry ->
+                        if (!isTx12(entry)) return@firstNotNullOfOrNull null
+                        snapshot(devInputDirectory.resolve(entry.fileName), entry)
+                    }
+            }
+        }.getOrNull()
+    }
+
+    /** Manually entered paths are allowed without VID/PID checks. */
+    fun findManualDevice(path: String): LinuxJoystickDevice? =
+        runCatching { snapshot(Path.of(path), null) }.getOrNull()
+
+    /**
+     * Detects removal and replacement even if the new device reuses js0.
+     * For USB auto-detection, the sysfs instance must still match the original.
+     */
+    fun isCurrent(device: LinuxJoystickDevice): Boolean {
+        val node = Path.of(device.path)
+        val sysfs = device.sysfsTarget?.let {
+            sysInputDirectory.resolve(node.fileName.toString())
         }
+        if (sysfs != null && !isTx12(sysfs)) return false
+
+        return snapshot(node, sysfs) == device
+    }
+
+    private fun snapshot(node: Path, sysfs: Path?): LinuxJoystickDevice? {
+        if (!Files.exists(node)) return null
+        return runCatching {
+            LinuxJoystickDevice(
+                path = node.toString(),
+                fileKey = Files.readAttributes(node, BasicFileAttributes::class.java)
+                    .fileKey()?.toString(),
+                sysfsTarget = sysfs?.toRealPath()?.toString(),
+            )
+        }.getOrNull()
     }
 
     private fun isTx12(device: Path): Boolean {
